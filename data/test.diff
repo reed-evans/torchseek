@@ -1,0 +1,77 @@
+diff --git a/test/inductor/test_indexing.py b/test/inductor/test_indexing.py
+index 973335fdba27d2..2d5320a90353c4 100644
+--- a/test/inductor/test_indexing.py
++++ b/test/inductor/test_indexing.py
+@@ -120,6 +120,19 @@ def test_indexing_simplification(self):
+         expr = ModularIndexing(ModularIndexing(i2, 1, 28) + 1, 7, 4)
+         self.assertEqual(sizevars.simplify_with_ranges(expr, var_ranges), expr)
+ 
++    def test_modular_indexing_divisor_extraction(self):
++        """Test that terms divisible by the divisor are properly extracted."""
++        n0 = sympy.Symbol("n0", integer=True)
++        n1 = sympy.Symbol("n1", integer=True) 
++        n2 = sympy.Symbol("n2", integer=True)
++        n3 = sympy.Symbol("n3", integer=True)
++        
++        # Test the specific case: 512*n1 // 512 should become n1
++        expr = ModularIndexing(n0 + 512*n1 + 32*n2 + 2*n3, 512, 144)
++        expected = ModularIndexing(n1, 1, 144) + ModularIndexing(n0 + 32*n2 + 2*n3, 512, 144)
++        self.assertEqual(expr, expected)
++
++
+     def test_indexing_join(self):
+         sizevars = SizeVarAllocator()
+         i0 = sympy.Symbol("i0", integer=True)
+diff --git a/torch/utils/_sympy/functions.py b/torch/utils/_sympy/functions.py
+index 85c23c0f36bb5c..0ff7722b73aab3 100644
+--- a/torch/utils/_sympy/functions.py
++++ b/torch/utils/_sympy/functions.py
+@@ -335,13 +335,20 @@ def eval(
+         if isinstance(base, sympy.Add):
+             new_terms: list[sympy.Integer] = []
+             all_positive: bool = True
+-            for term in base.args:
+-                if sympy.gcd(term, modulus * divisor) != modulus * divisor:
+-                    if (isinstance(term, sympy.Integer) and term < 0) or (
++            # breakpoint()
++            divisible_terms: list[sympy.Integer] = []
++
++            def neg_term(term):
++                return (isinstance(term, sympy.Integer) and term < 0) or (
+                         isinstance(term, sympy.Mul)
+                         and isinstance(term.args[0], sympy.Integer)
+                         and term.args[0] < 0
+-                    ):
++                )
++
++
++            for term in base.args:
++                if sympy.gcd(term, modulus * divisor) != modulus * divisor:
++                    if neg_term(term):
+                         # workaround for https://github.com/triton-lang/triton/issues/619,
+                         # if there are negative terms, // produces wrong result
+                         # TODO if https://github.com/triton-lang/triton/issues/619 is fixed
+@@ -354,6 +361,24 @@ def eval(
+             if len(new_terms) != len(base.args) and all_positive:
+                 return ModularIndexing(sum(new_terms), divisor, modulus)
+ 
++            if all_positive and divisor != 1:
++                divisible_terms = []
++                non_divisible_terms = []
++                for term in base.args:
++                    if sympy.gcd(term, divisor) == divisor:
++                        divisible_terms.append(FloorDiv(term, divisor))
++                    else:
++                        non_divisible_terms.append(term)    
++
++                if len(divisible_terms):
++                    out = 0
++                    if non_divisible_terms:
++                        out += ModularIndexing(sum(non_divisible_terms), divisor, modulus)
++                    if divisible_terms:
++                        out += ModularIndexing(sum(divisible_terms), 1, modulus)
++                    return out
++
++
+         if isinstance(base, FloorDiv):
+             return ModularIndexing(base.args[0], base.args[1] * divisor, modulus)
